@@ -198,6 +198,7 @@ impl Desktop {
         };
         let mut current = std::collections::HashSet::new();
         let mut notices = Vec::new();
+        let capacity = self.free_toast_slots();
         for rule in self.held.settings.rules.iter().filter(|r| r.is_active()) {
             let Some(s) = stats.get(&rule.id) else {
                 continue;
@@ -206,6 +207,11 @@ impl Desktop {
             for c in s.live.iter().filter(|c| c.state.warning()) {
                 let key = (rule.id.clone(), c.pid, c.created.raw());
                 if !sent && !self.rules.warned.contains(&key) {
+                    // Leave overflow unacknowledged. The next poll will
+                    // offer it when there is space, unless it has recovered.
+                    if notices.len() >= capacity {
+                        continue;
+                    }
                     sent = true;
                     let title = format!("{} · PID {}", rule.name, c.pid);
                     let mut body = status(c);

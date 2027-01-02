@@ -394,6 +394,30 @@ pub fn observe_rule(
     })
 }
 
+/// Read on the rule worker at a power transition. Process-list samples can
+/// predate the previous change, particularly when the main window is hidden.
+#[cfg(windows)]
+pub fn read_power_values(pid: u32, created: ProcessBirthMs) -> crate::rules::PowerValues {
+    let Ok(birth) = UnixBirthMs::try_from(created) else {
+        return Default::default();
+    };
+    let Ok(handle) = open_with_policy_inner(
+        pid,
+        InstancePolicy::Verified(birth),
+        PROCESS_QUERY_LIMITED_INFORMATION,
+        true,
+    ) else {
+        return Default::default();
+    };
+    let h = handle.0;
+    crate::rules::PowerValues {
+        priority: Priority::from_class(unsafe { GetPriorityClass(h) }),
+        efficiency: crate::process::query_efficiency(h),
+        io_priority: io_priority(h).filter(|v| v.settable()),
+        memory_priority: memory_priority(h),
+    }
+}
+
 /// Temporary rules only touch verified, non-critical process instances.
 #[cfg(windows)]
 pub fn temporary_cores(

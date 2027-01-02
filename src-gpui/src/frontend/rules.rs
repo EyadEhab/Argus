@@ -626,6 +626,16 @@ impl Desktop {
 
     /// Saves the cores chosen for the rule shown, if they wait for it.
     pub(in crate::frontend) fn save_rule_cores(&mut self, cx: &mut Context<Self>) {
+        if let Some(change) = self.take_rule_core_edits() {
+            self.edit_rules(settings_edit::rules(change), cx);
+        }
+    }
+
+    /// Put pending core edits and the initial power split in one settings
+    /// command so that both copies contain the last selection.
+    pub(in crate::frontend) fn take_rule_core_edits(
+        &mut self,
+    ) -> Option<impl FnOnce(&mut Vec<ProcessRule>) + use<>> {
         let mut edits = Vec::new();
         for slot in [CoreSlot::Base, CoreSlot::Launch] {
             let edit = &mut self.rules[slot];
@@ -635,18 +645,16 @@ impl Desktop {
                 edits.push((id.clone(), slot, edit.chosen.clone()));
             }
         }
-        if !edits.is_empty() {
-            self.edit_rules(
-                settings_edit::rules(move |rules| {
-                    for (id, slot, cores) in edits {
-                        if let Some(rule) = rules.iter_mut().find(|r| r.id == id) {
-                            slot.save(rule, cores)
-                        }
-                    }
-                }),
-                cx,
-            );
+        if edits.is_empty() {
+            return None;
         }
+        Some(move |rules: &mut Vec<ProcessRule>| {
+            for (id, slot, cores) in edits {
+                if let Some(rule) = rules.iter_mut().find(|r| r.id == id) {
+                    slot.save(rule, cores)
+                }
+            }
+        })
     }
 
     // ---- View -------------------------------------------------------------

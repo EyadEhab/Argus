@@ -220,10 +220,17 @@ pub(in crate::frontend) fn rules(
     })
 }
 
-pub(in crate::frontend) fn power_mode(separate: bool) -> SettingsEdit {
+pub(in crate::frontend) fn power_mode(
+    separate: bool,
+    pending: Option<impl FnOnce(&mut Vec<ProcessRule>) + 'static>,
+) -> SettingsEdit {
     Box::new(move |held: &Settings| {
+        let mut rules = held.rules.clone();
+        if let Some(change) = pending {
+            change(&mut rules)
+        }
         Ok(AppCommand::SetRules {
-            rules: held.rules.clone(),
+            rules,
             separate: Some(separate),
         })
     })
@@ -274,6 +281,11 @@ pub(in crate::frontend) fn open_rule(name: &str) -> SettingsEdit {
 /// already that no change before it took away.
 pub(in crate::frontend) fn add_rule(rule: ProcessRule) -> SettingsEdit {
     Box::new(move |held: &Settings| {
+        // A queued mode change can finish after a file dialog returns.
+        if held.uses_power_rules() != (rule.schedule.power != argus_core::rules::RulePower::Normal)
+        {
+            return Err(Held::Same);
+        }
         if let Some(kept) = rule_in(&held.rules, &rule.name, rule.schedule.power) {
             return Err(Held::Rule(kept.id.clone()));
         }
@@ -349,6 +361,39 @@ mod tests {
             efficiency: Some(true),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn initial_split_includes_the_last_core_selection() {
+        use argus_core::rules::{CoreChoice, RuleCores};
+        let mut held = Settings::default();
+        held.rules.push(rule("a", "a.exe"));
+        let chosen = RuleCores {
+            choice: CoreChoice::Performance,
+            affinity: true,
+        };
+        let pending = chosen.clone();
+        let edit = super::power_mode(
+            true,
+            Some(move |rules: &mut Vec<ProcessRule>| rules[0].cores = Some(pending)),
+        );
+        let command = edit(&held).ok().unwrap();
+        carry_out(&mut held, command);
+        assert_eq!(held.rules.len(), 3);
+        assert!(held.rules.iter().all(|r| r.cores.as_ref() == Some(&chosen)));
+    }
+
+    #[test]
+    fn stale_picker_result_cannot_write_into_a_hidden_list() {
+        let mut held = Settings::default();
+        let mut ac = rule("a", "a.exe");
+        ac.schedule.power = argus_core::rules::RulePower::PluggedIn;
+        assert!(matches!(add_rule(ac)(&held), Err(super::Held::Same)));
+        held.set_power_rules(true);
+        assert!(matches!(
+            add_rule(rule("b", "b.exe"))(&held),
+            Err(super::Held::Same)
+        ));
     }
 
     #[test]

@@ -529,10 +529,10 @@
       "game": "Oyun modu",
       "trigger": "Oyun modunu başlat",
       "exempt": "Hariç tut",
-      "gameHint": "Uygulama çalışırken oyun modunu başlatır. Yalnızca etkin kuralı Normal olan diğer uygun uygulamalar E-cores üzerine taşınır. Hariç tutulanlar, etkin kuralı olmayanlar ve modu başlatan diğer oyunlar etkilenmez. Son oyun kapandığında önceki sınırlar geri yüklenir.",
+      "gameHint": "Uygulama çalışırken oyun modunu başlatır. Yalnızca etkin kuralı Normal olan diğer uygun uygulamalar E-cores üzerine taşınır. Hariç tutulanlar, etkin kuralı olmayanlar ve modu başlatan diğer oyunlar etkilenmez. Son oyun kapanınca etkin başlangıç veya güç kuralları uygulanır. Aksi halde Argus önceki CPU sınırlarını geri yüklemeyi dener. Elle yapılan değişiklikler korunur.",
       "launchCores": "Başlangıçta CPU çekirdekleri",
       "secondsPrompt": "Saniye (1 veya daha büyük tam sayı)",
-      "normalHint": "Uygulama kendi kuralını izler. Argus, oyun modunda uygulamayı geçici olarak verimlilik çekirdeklerine (E-cores) taşır. Mod sona erdiğinde önceki CPU sınırlarını geri yükler.",
+      "normalHint": "Oyun modunda Argus bu uygulamayı geçici olarak verimlilik çekirdeklerine (E-cores) taşır. Son oyun kapanınca etkin başlangıç veya güç kuralları uygulanır. Aksi halde Argus önceki CPU sınırlarını geri yüklemeyi dener. Elle yapılan değişiklikler korunur.",
       "excludeHint": "Oyun modunda uygulamanın kendi CPU ayarlarını korur. Varsayılan seçenektir. Yayın, kayıt ve kararlı performans gerektiren uygulamalar için uygundur.",
       "hybrid": "Hibrit bir CPU üzerinde arka plan uygulamalarını E-cores üzerine taşımak performans çekirdeklerini (P-cores) boşaltır. Oyunun kendi çekirdekleri değişmez. CPU sınırlayıcıysa CPU çekirdekleri altında P-cores seçeneğini deneyin. FPS artabilir ve takılmalar azalabilir. Bazı oyunlar tüm çekirdeklerde daha iyi çalışır."
     },
@@ -544,10 +544,10 @@
       "off": "Kapalı"
     },
     "shared": "{name} birçok program tarafından paylaşılır. Bu kural aynı adlı tüm işlemlere uygulanır.",
-    "note": "Kural, program her başladığında ve değiştirildiğinde çalışan işlemlere uygulanır. Kapatmak veya silmek yapılanı geri almaz; programı yeniden başlatmak alır.",
+    "note": "Kurallar başlangıçta ve düzenlendiğinde uygulanır. Kuralı kapatır veya silerseniz normal ayarlar uygulama yeniden başlatılana dek kalır. Argus geçici sınırlar sona erdiğinde önceki sınırları geri yüklemeyi dener.",
     "removed": "{name} kuralı silindi.",
     "programs": {
-      "hint": "Çalışan bir program seçin veya ad yazın. Kural, yürütülebilir dosyanın adına göre çalışır ve o adı taşıyan tüm işlemlere uygulanır.",
+      "hint": "Aynı dosya adındaki tüm kopyalar için çalışan bir uygulama seçin veya adını yazın. Tam yol için dosyaya göz atın ya da içindeki programlar için bir klasör seçin. Alt klasörleri de ekleyebilirsiniz.",
       "placeholder": "Program adı veya yolu, ör. chrome.exe",
       "none": "Eşleşen program yok.",
       "ruled": "Kuralı var",

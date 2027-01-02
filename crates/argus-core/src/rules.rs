@@ -121,6 +121,12 @@ impl RuleActions {
         if !change.fulfilled_by(now) {
             return false;
         }
+        // A paired expectation describes the complete state intentionally
+        // kept by Game mode (or a reset of both masks). Exact equality above
+        // suffices even when one mask narrows the other.
+        if change.sets.is_some() && change.affinity.is_some() {
+            return true;
+        }
         let overlap = now.sets.iter().any(|(g, p)| now.affinity.contains(g, p));
         if change
             .affinity
@@ -227,9 +233,14 @@ impl RuleEngine {
                 ..Default::default()
             })
             .collect();
-        self.apply_snapshot(&targets, 0, None, execute, |_, _, _| {
-            Err(ActionError::Refused)
-        });
+        self.apply_snapshot(
+            &targets,
+            0,
+            None,
+            |_, _| PowerValues::default(),
+            execute,
+            |_, _, _| Err(ActionError::Refused),
+        );
     }
 
     pub fn stats(&self) -> HashMap<String, RuleStats> {

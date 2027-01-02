@@ -34,9 +34,9 @@ impl Desktop {
                 .aria_selected(mode == separate)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.held.settings.uses_power_rules() != mode {
-                        this.save_rule_cores(cx);
+                        let pending = this.take_rule_core_edits();
                         this.edit_settings(
-                            crate::frontend::backend::settings_edit::power_mode(mode),
+                            crate::frontend::backend::settings_edit::power_mode(mode, pending),
                             window,
                             cx,
                         )

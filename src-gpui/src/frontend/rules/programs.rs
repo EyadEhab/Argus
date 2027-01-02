@@ -43,7 +43,14 @@ impl Desktop {
                 }
                 rule.schedule.recursive = true;
             }
-            let _ = this.update(cx, |this, cx| this.add_rule(rule, cx));
+            let _ = this.update(cx, |this, cx| {
+                if this.rules.window().is_some()
+                    && this.rules.power == power
+                    && this.held.settings.uses_power_rules() == (power != RulePower::Normal)
+                {
+                    this.add_rule(rule, cx);
+                }
+            });
         })
         .detach();
     }

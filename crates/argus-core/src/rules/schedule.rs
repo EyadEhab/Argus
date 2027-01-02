@@ -120,8 +120,6 @@ pub struct RuleTarget {
     pub path: Option<Arc<str>>,
     /// A known non-system app in our interactive session.
     pub eligible: bool,
-    /// Sampled before applying a power list. Only explicit changes are owned.
-    pub observed: PowerValues,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,7 +131,7 @@ pub struct PowerValues {
     pub memory_priority: Option<MemoryPriority>,
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 struct PowerEdits {
     priority: Option<(Priority, Priority)>,
     efficiency: Option<(bool, bool)>,
@@ -142,51 +140,120 @@ struct PowerEdits {
 }
 
 impl PowerEdits {
-    /// When the next list omits a field, release it unless another program
-    /// has changed it since. Shared rules keep their usual one-shot behavior.
-    fn switch(&mut self, scoped: bool, observed: PowerValues, actions: &mut RuleActions) {
-        fn field<T: Copy + Eq>(
+    // Release only a value that is still ours. A failed read cannot
+    // establish that it's safe to overwrite the process's current value.
+    fn prepare(&mut self, before: PowerValues, actions: &mut RuleActions) {
+        fn release<T: Copy + Eq>(
             owned: &mut Option<(T, T)>,
             seen: Option<T>,
             next: &mut Option<T>,
-            scoped: bool,
         ) {
-            let old = owned
-                .take()
-                .filter(|(initial, last)| seen.is_some_and(|v| v == *last || v == *initial));
-            if let Some(value) = *next {
-                if scoped && let Some(initial) = old.map(|p| p.0).or(seen) {
-                    *owned = Some((initial, value));
-                }
-            } else if let Some((initial, _)) = old {
-                *next = Some(initial);
+            let (Some((original, last)), Some(now)) = (*owned, seen) else {
+                return;
+            };
+            if now != last {
+                *owned = None;
+            } else if next.is_none() {
+                *next = Some(original);
             }
         }
-        // Windows lowers priority when efficiency mode is enabled.
-        let mut priority = actions
-            .priority
-            .or_else(|| actions.efficiency.filter(|v| *v).map(|_| Priority::Idle));
-        field(&mut self.priority, observed.priority, &mut priority, scoped);
-        if actions.efficiency != Some(true) {
-            actions.priority = priority
-        }
-        field(
+        release(
             &mut self.efficiency,
-            observed.efficiency,
+            before.efficiency,
             &mut actions.efficiency,
-            scoped,
         );
-        field(
-            &mut self.io,
-            observed.io_priority,
-            &mut actions.io_priority,
-            scoped,
-        );
-        field(
+        release(&mut self.io, before.io_priority, &mut actions.io_priority);
+        release(
             &mut self.memory,
-            observed.memory_priority,
+            before.memory_priority,
             &mut actions.memory_priority,
+        );
+        // Efficiency mode runs first and can change priority even when
+        // disabled. Preserve manual Idle when releasing the mode.
+        let manual = self
+            .priority
+            .is_some_and(|(_, last)| before.priority.is_some_and(|p| p != last));
+        let mut priority = actions.priority;
+        release(&mut self.priority, before.priority, &mut priority);
+        if actions.efficiency != Some(true) {
+            actions.priority = priority;
+            if manual
+                && actions.efficiency == Some(false)
+                && before.priority == Some(Priority::Idle)
+            {
+                actions.priority.get_or_insert(Priority::Idle);
+            }
+        }
+    }
+
+    // A batch error can follow successful writes. Reconcile each setting
+    // independently, keeping the first baseline across power switches.
+    fn finish(
+        &mut self,
+        scoped: bool,
+        before: PowerValues,
+        after: PowerValues,
+        actions: &RuleActions,
+    ) {
+        fn record<T: Copy + Eq>(
+            owned: &mut Option<(T, T)>,
+            scoped: bool,
+            before: Option<T>,
+            after: Option<T>,
+            requested: Option<T>,
+        ) {
+            let (Some(start), Some(want)) = (before, requested) else {
+                return;
+            };
+            let original = owned.map_or(start, |(initial, _)| initial);
+            let actual = after.unwrap_or(want);
+            if actual == original || (actual != start && actual != want) {
+                *owned = None;
+            } else if actual == want {
+                *owned = scoped.then_some((original, actual));
+            }
+            // If the field didn't change on a failed switch, the previous
+            // rule's value is still in effect. Keep its restoration record.
+        }
+        let implicit = match actions.efficiency {
+            Some(true) => Some(Priority::Idle),
+            Some(false) if before.priority == Some(Priority::Idle) => Some(Priority::Normal),
+            _ => None,
+        };
+        // Windows can grant High for Realtime, or change priority through
+        // efficiency mode even when a subsequent explicit setter fails.
+        let priority = match (actions.priority, after.priority) {
+            (Some(Priority::Realtime), Some(Priority::High)) => Some(Priority::High),
+            (_, Some(p)) if Some(p) == implicit => implicit,
+            (requested, _) => requested.or(implicit),
+        };
+        record(
+            &mut self.priority,
             scoped,
+            before.priority,
+            after.priority,
+            priority,
+        );
+        record(
+            &mut self.efficiency,
+            scoped,
+            before.efficiency,
+            after.efficiency,
+            actions.efficiency,
+        );
+        record(
+            &mut self.io,
+            scoped,
+            before.io_priority,
+            after.io_priority,
+            actions.io_priority,
+        );
+        record(
+            &mut self.memory,
+            scoped,
+            before.memory_priority,
+            after.memory_priority,
+            actions.memory_priority,
         );
     }
 }
@@ -213,6 +280,24 @@ enum Phase {
     Gaming,
 }
 
+// A two-step change can stop after either setter. Keep both possible
+// values until a fresh read distinguishes our writes from manual edits.
+struct SavedLimits {
+    original: CoreLimits,
+    last: CoreLimits,
+    attempted: Option<CoreLimits>,
+}
+
+impl SavedLimits {
+    fn matches(&self, current: &CoreLimits) -> bool {
+        self.last == *current
+            || self.attempted.as_ref().is_some_and(|attempt| {
+                (current.affinity == self.last.affinity || current.affinity == attempt.affinity)
+                    && (current.sets == self.last.sets || current.sets == attempt.sets)
+            })
+    }
+}
+
 #[derive(Default)]
 struct Instance {
     watch: Option<Box<verification::Watch>>,
@@ -221,7 +306,9 @@ struct Instance {
     phase: Phase,
     pending_base: bool,
     edits: PowerEdits,
-    saved: Option<(CoreLimits, CoreLimits)>,
+    saved: Option<Box<SavedLimits>>,
+    cleanup_at: Option<i64>,
+    retries: u8,
     seen: bool,
     initialized: bool,
     power: RulePower,
@@ -235,6 +322,8 @@ pub(super) struct Scheduler {
     efficient: Option<CoreChange>,
     pub(super) launching: bool,
     pub(super) watching: bool,
+    last_power: Option<bool>,
+    cleanup_pending: bool,
 }
 
 impl Scheduler {
@@ -316,6 +405,22 @@ fn delta(from: &CoreLimits, to: &CoreLimits) -> CoreChange {
 type ResultOfRule = Result<RuleOutcome, ActionError>;
 
 impl Instance {
+    // Bound cleanup of missing rows. Never keep probing a dead or reused PID.
+    fn cleanup_after(&mut self, result: &ResultOfRule, now: i64) {
+        if matches!(result, Err(ActionError::NotFound)) {
+            self.saved = None
+        }
+        if self.saved.is_none() {
+            self.cleanup_at = None;
+            self.retries = 0;
+        } else if self.retries < 4 {
+            self.cleanup_at = Some(now.saturating_add(1000 << self.retries));
+            self.retries += 1;
+        } else {
+            self.cleanup_at = None;
+        }
+    }
+
     /// Re-read before each transition. If another actor changed either mask,
     /// relinquish ownership instead of restoring over their edit.
     fn transition(
@@ -327,12 +432,12 @@ impl Instance {
             return Ok(RuleOutcome::Applied);
         }
         let current = access(None)?;
-        let original = if let Some((original, last)) = self.saved.take() {
-            if last != current {
+        let original = if let Some(saved) = self.saved.take() {
+            if !saved.matches(&current) {
                 self.pending_base = false;
                 return Ok(RuleOutcome::Limited);
             }
-            original
+            saved.original
         } else {
             current.clone()
         };
@@ -345,7 +450,11 @@ impl Instance {
                     && !current.sets.is_empty()
                     && current.sets.is_subset(efficient)))
         {
-            self.saved = Some((original, current));
+            self.saved = Some(Box::new(SavedLimits {
+                original,
+                last: current,
+                attempted: None,
+            }));
             return Ok(RuleOutcome::Applied);
         }
         let desired = match next {
@@ -361,19 +470,30 @@ impl Instance {
             match access(Some(&delta(&current, &desired))) {
                 Ok(now) => now,
                 Err(error) => {
-                    // A two-mask write can fail after its first step.
-                    if let Ok(now) = access(None)
-                        && now != original
-                    {
-                        self.saved = Some((original, now));
+                    let mut saved = SavedLimits {
+                        original,
+                        last: current,
+                        attempted: Some(desired),
+                    };
+                    if let Ok(actual) = access(None) {
+                        if !saved.matches(&actual) || actual == saved.original {
+                            return Err(error);
+                        }
+                        saved.last = actual;
+                        saved.attempted = None;
                     }
+                    self.saved = Some(Box::new(saved));
                     return Err(error);
                 }
             }
         };
         let kept = actual == desired;
         if next.is_some() || !kept {
-            self.saved = Some((original, actual))
+            self.saved = Some(Box::new(SavedLimits {
+                original,
+                last: actual,
+                attempted: None,
+            }))
         }
         Ok(if kept {
             RuleOutcome::Applied
@@ -416,7 +536,7 @@ impl RuleEngine {
     }
 
     pub fn verification_pending(&self) -> bool {
-        self.schedule.watching
+        self.schedule.watching || self.schedule.cleanup_pending
     }
 
     pub fn launch_pending(&self) -> bool {
@@ -431,9 +551,11 @@ impl RuleEngine {
             Option<&CoreChange>,
         ) -> Result<CoreLimits, ActionError>,
     ) {
-        for ((pid, created), mut instance) in self.schedule.live.drain() {
-            let _ = instance.transition(None, |change| access(pid, created, change));
-        }
+        self.schedule.live.retain(|&(pid, created), instance| {
+            let result = instance.transition(None, |change| access(pid, created, change));
+            result != Err(ActionError::NotFound) && instance.saved.is_some()
+        });
+        self.schedule.cleanup_pending = !self.schedule.live.is_empty();
     }
 
     pub fn apply_snapshot(
@@ -441,6 +563,7 @@ impl RuleEngine {
         targets: &[RuleTarget],
         now_ms: i64,
         plugged: Option<bool>,
+        mut read_power: impl FnMut(u32, ProcessBirthMs) -> PowerValues,
         mut execute: impl FnMut(&RuleActions, u32, ProcessBirthMs) -> ResultOfRule,
         mut access: impl FnMut(
             u32,
@@ -450,11 +573,20 @@ impl RuleEngine {
     ) {
         let scheduler = &mut self.schedule;
         scheduler.launching = false;
+        scheduler.cleanup_pending = false;
         if self.by_name.is_empty() && scheduler.live.is_empty() {
             return;
         }
         // Resolve every trigger before changing anything, independent of row order.
         let mut trigger = None;
+        scheduler.last_power = plugged.or(scheduler.last_power);
+        // Follow the editor's plugged-in default until the first valid reading.
+        let plugged = scheduler.last_power.or_else(|| {
+            self.by_name
+                .keys()
+                .any(|p| *p != RulePower::Normal)
+                .then_some(true)
+        });
         let power = RulePower::from(plugged);
         let scoped = self.by_name.get(&power);
         let normal = self.by_name.get(&RulePower::Normal);
@@ -519,18 +651,34 @@ impl RuleEngine {
                 (Phase::Base, None)
             };
             if !fresh && phase == state.phase {
-                continue;
+                if state.cleanup_at.is_none_or(|at| now_ms < at) {
+                    scheduler.cleanup_pending |= state.cleanup_at.is_some();
+                    continue;
+                }
+            } else {
+                state.cleanup_at = None;
+                state.retries = 0;
             }
             let gaming = phase == Phase::Gaming;
             state.phase = phase;
             let mut actions = RuleActions::default();
-            let mut edits = state.edits;
+            let mut power_change = None;
             if fresh {
                 if let Some(((_, base), _)) = entry {
                     actions = base.clone()
                 }
                 let scoped = entry.is_some_and(|((r, _), _)| r.schedule.power != RulePower::Normal);
-                edits.switch(scoped, t.observed, &mut actions);
+                if state.edits != PowerEdits::default()
+                    || (scoped
+                        && (actions.priority.is_some()
+                            || actions.efficiency.is_some()
+                            || actions.io_priority.is_some()
+                            || actions.memory_priority.is_some()))
+                {
+                    let before = read_power(t.pid, t.created);
+                    state.edits.prepare(before, &mut actions);
+                    power_change = Some((scoped, before));
+                }
                 state.pending_base = !scoped && actions.cores.is_some() && next.is_some();
                 if next.is_some() || scoped {
                     actions.cores = None
@@ -538,14 +686,19 @@ impl RuleEngine {
             }
             let temporary = next.is_some() || state.saved.is_some();
             let mut result = state.transition(next, |change| access(t.pid, t.created, change));
+            if next.is_none() {
+                state.cleanup_after(&result, now_ms);
+                scheduler.cleanup_pending |= state.cleanup_at.is_some();
+            }
             if next.is_none() && state.pending_base && result == Ok(RuleOutcome::Applied) {
                 actions.cores = entry.and_then(|((_, base), _)| base.cores.clone());
                 state.pending_base = false;
             }
             if !actions.is_empty() {
                 let applied = execute(&actions, t.pid, t.created);
-                if applied.is_ok() {
-                    state.edits = edits
+                if let Some((scoped, before)) = power_change {
+                    let after = read_power(t.pid, t.created);
+                    state.edits.finish(scoped, before, after, &actions);
                 }
                 if applied != Ok(RuleOutcome::Applied) {
                     result = applied
@@ -566,8 +719,9 @@ impl RuleEngine {
                     // Game mode intentionally preserves an existing E-core subset.
                     if gaming
                         && result == Ok(RuleOutcome::Applied)
-                        && let Some((_, last)) = &state.saved
+                        && let Some(saved) = &state.saved
                     {
+                        let last = &saved.last;
                         expected.cores = Some(CoreChange {
                             sets: Some(last.sets.clone()),
                             affinity: Some(last.affinity.clone()),
@@ -602,14 +756,18 @@ impl RuleEngine {
         }
         scheduler.live.retain(|&(pid, created), state| {
             if std::mem::take(&mut state.seen) {
-                return !self.by_name.is_empty();
+                return !self.by_name.is_empty() || state.cleanup_at.is_some();
             }
             // A row can disappear for a sample even if its process survived.
             // Verify the birth time before releasing the last saved limits.
-            if state.saved.is_some() {
-                let _ = state.transition(None, |change| access(pid, created, change));
+            state.initialized = false;
+            state.watch = None;
+            if state.saved.is_some() && state.cleanup_at.is_none_or(|at| now_ms >= at) {
+                let result = state.transition(None, |change| access(pid, created, change));
+                state.cleanup_after(&result, now_ms);
             }
-            false
+            scheduler.cleanup_pending |= state.cleanup_at.is_some();
+            state.cleanup_at.is_some()
         });
         self.recheck = false;
     }

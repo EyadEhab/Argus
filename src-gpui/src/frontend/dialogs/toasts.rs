@@ -3,6 +3,7 @@ use super::super::*;
 use widgets::{Handler, Toast, ToastKind, Tone};
 
 const GAP: f32 = 8.;
+const MAX_LIVE: usize = 4;
 const ENTER_OFFSET: f32 = 16.;
 
 /// Replaces the text of the live notice carrying `tag`; false when none is
@@ -50,6 +51,16 @@ fn protected_area(mut footer: Bounds<Pixels>, body_top: Pixels) -> Bounds<Pixels
 }
 
 impl Desktop {
+    pub(in crate::frontend) fn free_toast_slots(&self) -> usize {
+        MAX_LIVE.saturating_sub(
+            self.overlay
+                .toasts
+                .iter()
+                .filter(|t| t.leaving.is_none())
+                .count(),
+        )
+    }
+
     /// Apply tray navigation before the independent background-cadence notice.
     pub(in crate::frontend) fn restored(
         &mut self,
@@ -207,8 +218,8 @@ impl Desktop {
             .iter()
             .filter(|t| t.leaving.is_none())
             .count();
-        if live >= 4 {
-            let mut excess = live - 3;
+        if live >= MAX_LIVE {
+            let mut excess = live + 1 - MAX_LIVE;
             for toast in self
                 .overlay
                 .toasts

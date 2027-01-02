@@ -538,10 +538,10 @@
       "game": "Mode jeu",
       "trigger": "Activer le mode jeu",
       "exempt": "Exclure",
-      "gameHint": "Active le mode jeu pendant l’exécution de cette application. Seules les autres applications admissibles avec une règle active réglée sur Normale passent sur les E-cores. Les exclusions, les applications sans règle active et les autres déclencheurs restent inchangés. Les limites sont rétablies à la fermeture du dernier jeu.",
+      "gameHint": "Active le mode jeu pendant l’exécution de cette application. Seules les autres applications admissibles avec une règle active réglée sur Normale passent sur les E-cores. Les exclusions, les applications sans règle active et les autres déclencheurs restent inchangés. À la fermeture du dernier jeu, les règles de démarrage ou d’alimentation actives s’appliquent. Sinon, Argus tente de rétablir les limites de CPU précédentes. Les modifications manuelles sont conservées.",
       "launchCores": "Cœurs CPU au lancement",
       "secondsPrompt": "Secondes (nombre entier à partir de 1)",
-      "normalHint": "Cette application suit sa règle. En mode jeu, Argus la déplace temporairement sur les cœurs économes (E-cores), puis rétablit ses limites de CPU à la fin du mode jeu.",
+      "normalHint": "En mode jeu, Argus déplace temporairement cette application sur les cœurs économes (E-cores). À la fermeture du dernier jeu, les règles de démarrage ou d’alimentation actives s’appliquent. Sinon, Argus tente de rétablir les limites de CPU précédentes. Les modifications manuelles sont conservées.",
       "excludeHint": "Conserve les réglages de CPU de cette application en mode jeu. Cette option par défaut convient à la diffusion, à l’enregistrement et aux applications exigeant des performances stables.",
       "hybrid": "Sur un CPU hybride, déplacer les applications en arrière-plan vers les E-cores libère des cœurs performants (P-cores). Le jeu garde ses propres réglages. Si le CPU limite le jeu, essayez les P-cores sous Cœurs du CPU. Cela peut améliorer les FPS et réduire les saccades. Certains jeux préfèrent tous les cœurs."
     },
@@ -553,10 +553,10 @@
       "off": "Désactivée"
     },
     "shared": "De nombreux programmes partagent {name}. Cette règle touche tous les processus de ce nom.",
-    "note": "Une règle s’applique à chaque démarrage du programme et, une fois modifiée, aux processus en cours. La désactiver ou la supprimer n’annule rien ; redémarrer le programme, si.",
+    "note": "Les règles s’appliquent au démarrage et après modification. Après désactivation ou suppression, les réglages ordinaires restent jusqu’au redémarrage de l’application. Argus tente d’annuler les limites temporaires à leur expiration.",
     "removed": "Règle pour {name} supprimée.",
     "programs": {
-      "hint": "Choisissez un programme en cours ou saisissez un nom. Une règle se fie au nom de l’exécutable et touche tous les processus qui le portent.",
+      "hint": "Choisissez une application ouverte ou saisissez un nom pour cibler toutes les copies portant ce nom de fichier. Parcourez les fichiers pour cibler un chemin précis ou choisissez un dossier pour ses programmes, sous-dossiers inclus si souhaité.",
       "placeholder": "Nom ou chemin du programme, par ex. chrome.exe",
       "none": "Aucun programme correspondant.",
       "ruled": "A déjà une règle",

@@ -529,10 +529,10 @@
       "game": "Spielmodus",
       "trigger": "Spielmodus starten",
       "exempt": "Ausschließen",
-      "gameHint": "Aktiviert den Spielmodus, solange die App läuft. Nur andere geeignete Apps mit aktiver Regel „Normal“ wechseln auf E-cores. Ausgeschlossene Apps, Apps ohne aktive Regel und andere Auslöser bleiben unverändert. Nach dem letzten Spiel gelten wieder die vorherigen Grenzen.",
+      "gameHint": "Aktiviert den Spielmodus, solange die App läuft. Nur andere geeignete Apps mit aktiver Regel „Normal“ wechseln auf E-cores. Ausgeschlossene Apps, Apps ohne aktive Regel und andere Auslöser bleiben unverändert. Nach dem letzten Spiel gelten aktive Start- oder Stromversorgungsregeln. Sonst versucht Argus, die vorigen CPU-Grenzen wiederherzustellen. Manuelle Änderungen bleiben erhalten.",
       "launchCores": "CPU-Kerne beim Start",
       "secondsPrompt": "Sekunden (ganze Zahl ab 1)",
-      "normalHint": "Die Regel dieser App gilt. Im Spielmodus verschiebt Argus die App vorübergehend auf Effizienzkerne (E-cores). Danach stellt Argus die bisherigen CPU-Grenzen wieder her.",
+      "normalHint": "Im Spielmodus verschiebt Argus diese App vorübergehend auf Effizienzkerne (E-cores). Nach dem letzten Spiel gelten aktive Start- oder Stromversorgungsregeln. Sonst versucht Argus, die vorigen CPU-Grenzen wiederherzustellen. Manuelle Änderungen bleiben erhalten.",
       "excludeHint": "Behält im Spielmodus die eigenen CPU-Einstellungen der App bei. Dies ist die Voreinstellung und eignet sich für Streaming, Aufnahmen und Apps, die gleichmäßige Leistung benötigen.",
       "hybrid": "Bei einer Hybrid-CPU entlasten Hintergrund-Apps auf E-cores die Leistungskerne (P-cores). Die Kernauswahl des Spiels bleibt unverändert. Bei einem CPU-Limit können P-cores unter CPU-Kerne die FPS erhöhen und Ruckler verringern. Manche Spiele laufen auf allen Kernen besser."
     },
@@ -544,10 +544,10 @@
       "off": "Deaktiviert"
     },
     "shared": "Viele Programme nutzen {name}. Diese Regel gilt für alle Prozesse dieses Namens.",
-    "note": "Eine Regel gilt bei jedem Start des Programms und nach einer Änderung auch für laufende Prozesse. Deaktivieren oder Löschen macht nichts rückgängig; ein Neustart des Programms schon.",
+    "note": "Regeln gelten beim Start und nach Änderungen. Nach dem Abschalten oder Löschen bleiben normale Einstellungen bis zum Neustart der App bestehen. Bei temporären Grenzen versucht Argus, den vorherigen Zustand wiederherzustellen.",
     "removed": "Regel für {name} gelöscht.",
     "programs": {
-      "hint": "Laufendes Programm auswählen oder Namen eingeben. Eine Regel gilt für alle Prozesse mit dem Namen der Programmdatei.",
+      "hint": "Wählen Sie ein laufendes Programm oder geben Sie einen Namen ein, um alle Kopien mit diesem Dateinamen zu erfassen. Wählen Sie eine Datei für den genauen Pfad oder einen Ordner für seine Programme, auf Wunsch mit Unterordnern.",
       "placeholder": "Programmname oder Pfad, z. B. chrome.exe",
       "none": "Keine passenden Programme.",
       "ruled": "Hat eine Regel",

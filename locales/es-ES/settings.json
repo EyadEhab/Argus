@@ -538,10 +538,10 @@
       "game": "Modo de juego",
       "trigger": "Activar modo de juego",
       "exempt": "Excluir",
-      "gameHint": "Activa el modo de juego mientras se ejecuta la aplicación. Solo pasan a E-cores las demás aplicaciones aptas con una regla activa en Normal. Las excluidas, las que no tienen reglas activas y otros juegos que activan el modo no cambian. Los límites se restauran al cerrar el último juego.",
+      "gameHint": "Activa el modo de juego mientras se ejecuta la aplicación. Solo pasan a E-cores las demás aplicaciones aptas con una regla activa en Normal. Las excluidas, las que no tienen reglas activas y otros juegos que activan el modo no cambian. Al cerrar el último juego se aplican las reglas de inicio o energía activas. Si no hay ninguna, Argus intenta restaurar los límites de CPU anteriores. Se conservan los cambios manuales.",
       "launchCores": "Núcleos de CPU al iniciar",
       "secondsPrompt": "Segundos (número entero a partir de 1)",
-      "normalHint": "Se aplica la regla de esta aplicación. En modo de juego, Argus la mueve temporalmente a los núcleos de eficiencia (E-cores). Al terminar, restaura sus límites de CPU anteriores.",
+      "normalHint": "En modo de juego, Argus mueve temporalmente esta aplicación a los núcleos de eficiencia (E-cores). Al cerrar el último juego se aplican las reglas de inicio o energía activas. Si no hay ninguna, Argus intenta restaurar los límites de CPU anteriores. Se conservan los cambios manuales.",
       "excludeHint": "Conserva los ajustes de CPU de la aplicación en modo de juego. Es la opción predeterminada, útil para emisiones, grabaciones y aplicaciones que necesitan un rendimiento estable.",
       "hybrid": "En una CPU híbrida, mover tareas de fondo a E-cores libera núcleos de rendimiento (P-cores). El modo no cambia los núcleos del juego. Si la CPU limita el rendimiento, prueba P-cores en Núcleos de CPU. Puede mejorar los FPS y reducir tirones. Algunos juegos funcionan mejor con todos los núcleos."
     },
@@ -553,10 +553,10 @@
       "off": "Deshabilitada"
     },
     "shared": "Muchos programas comparten {name}. Esta regla afecta a todos los procesos con ese nombre.",
-    "note": "La regla se aplica cada vez que se inicia el programa y, al cambiarla, también a los procesos en ejecución. Deshabilitarla o eliminarla no deshace lo aplicado; reiniciar el programa sí.",
+    "note": "Las reglas se aplican al inicio y al editarlas. Al desactivar o eliminar una regla, los ajustes habituales duran hasta reiniciar la aplicación. Argus intenta revertir los límites temporales cuando terminan.",
     "removed": "Se eliminó la regla de {name}.",
     "programs": {
-      "hint": "Elija un programa en ejecución o escriba un nombre. La regla se guía por el nombre del ejecutable y afecta a todos los procesos que lo tienen.",
+      "hint": "Elige una aplicación en ejecución o escribe su nombre para incluir todas las copias con ese nombre de archivo. Busca un ejecutable por su ruta exacta o elige una carpeta para incluir sus programas y, si quieres, las subcarpetas.",
       "placeholder": "Nombre o ruta del programa, p. ej., chrome.exe",
       "none": "No hay programas coincidentes.",
       "ruled": "Con regla",

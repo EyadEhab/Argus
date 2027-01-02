@@ -42,7 +42,6 @@ fn target(pid: u32, path: &str) -> RuleTarget {
         created: ProcessBirthMs::from_raw(1000),
         path: Some(path.into()),
         eligible: true,
-        observed: Default::default(),
     }
 }
 
@@ -62,6 +61,7 @@ struct Machine {
     limits: HashMap<u32, CoreLimits>,
     writes: usize,
     actions: Vec<RuleActions>,
+    values: std::cell::Cell<argus_core::rules::PowerValues>,
 }
 
 impl Machine {
@@ -87,7 +87,22 @@ impl Machine {
             targets,
             now,
             plugged,
+            |_, _| self.values.get(),
             |actions, pid, _| {
+                let mut current = self.values.get();
+                current.priority = actions.priority.or_else(|| match actions.efficiency {
+                    Some(true) => Some(argus_core::actions::Priority::Idle),
+                    Some(false)
+                        if current.priority == Some(argus_core::actions::Priority::Idle) =>
+                    {
+                        Some(argus_core::actions::Priority::Normal)
+                    }
+                    _ => current.priority,
+                });
+                current.efficiency = actions.efficiency.or(current.efficiency);
+                current.io_priority = actions.io_priority.or(current.io_priority);
+                current.memory_priority = actions.memory_priority.or(current.memory_priority);
+                self.values.set(current);
                 self.actions.push(actions.clone());
                 access(pid, actions.cores.as_ref());
                 Ok(RuleOutcome::Applied)
@@ -367,21 +382,20 @@ fn separate_lists_switch_complete_rules_for_the_same_process() {
     battery.efficiency = Some(true);
     battery.io_priority = Some(IoPriority::Low);
     battery.memory_priority = Some(MemoryPriority::Low);
-    let mut apps = [target(1, "vlc.exe")];
-    apps[0].observed = PowerValues {
+    let apps = [target(1, "vlc.exe")];
+    let mut m = Machine::default();
+    m.values.set(PowerValues {
         priority: Some(Priority::Normal),
         efficiency: Some(false),
         io_priority: Some(IoPriority::Normal),
         memory_priority: Some(MemoryPriority::Normal),
-    };
-    let mut m = Machine::default();
+    });
     m.engine.set_rules(vec![ac, battery], Some(&cpu()));
     m.tick(&apps, 1000, None);
-    assert!(m.actions.is_empty());
+    assert_eq!(m.actions.len(), 1);
     m.tick(&apps, 2000, Some(true));
     assert_eq!(m.limits[&1].affinity, mask(15));
     assert_eq!(m.actions[0].priority, Some(Priority::AboveNormal));
-    apps[0].observed.priority = Some(Priority::AboveNormal);
     m.tick(&apps, 3000, Some(false));
     m.tick(&apps, 4000, Some(false));
     assert_eq!(m.limits[&1].affinity, mask(48));
@@ -389,7 +403,8 @@ fn separate_lists_switch_complete_rules_for_the_same_process() {
     assert_eq!(m.actions[1].efficiency, Some(true));
     assert_eq!(m.actions[1].io_priority, Some(IoPriority::Low));
     assert_eq!(m.actions[1].memory_priority, Some(MemoryPriority::Low));
-    apps[0].observed.priority = Some(Priority::Idle);
+    m.tick(&apps, 4500, None); // Keep the last known power source.
+    assert_eq!(m.actions.len(), 2);
     m.tick(&apps, 5000, Some(true));
     assert_eq!(m.limits[&1].affinity, mask(15));
     assert_eq!(m.actions[2].priority, Some(Priority::AboveNormal));
@@ -405,18 +420,16 @@ fn leaving_a_battery_only_list_restores_limits_and_preserves_manual_priority() {
     battery.schedule.power = argus_core::rules::RulePower::Battery;
     battery.cores = Some(affinity(CoreChoice::Efficient));
     battery.priority = Some(Priority::BelowNormal);
-    let mut apps = [target(1, "app.exe")];
-    apps[0].observed.priority = Some(Priority::Normal);
+    let apps = [target(1, "app.exe")];
     let mut m = Machine::default();
+    m.values.get_mut().priority = Some(Priority::Normal);
     m.engine.set_rules(vec![battery], Some(&cpu()));
     m.tick(&apps, 1000, Some(false));
-    apps[0].observed.priority = Some(Priority::BelowNormal);
     m.tick(&apps, 2000, Some(true));
     assert!(m.limits[&1].is_free());
     assert_eq!(m.actions[1].priority, Some(Priority::Normal));
-    apps[0].observed.priority = Some(Priority::Normal);
     m.tick(&apps, 3000, Some(false));
-    apps[0].observed.priority = Some(Priority::AboveNormal);
+    m.values.get_mut().priority = Some(Priority::AboveNormal);
     m.tick(&apps, 4000, Some(true));
     assert_eq!(m.actions.len(), 3);
 }
@@ -571,6 +584,7 @@ fn denied_partial_and_unconfirmed_settings_have_distinct_states() {
             &[target(1, "game.exe")],
             1000,
             None,
+            |_, _| Default::default(),
             |_, _, _| {
                 if denied {
                     Err(ActionError::AccessDenied)
@@ -591,6 +605,223 @@ fn denied_partial_and_unconfirmed_settings_have_distinct_states() {
             })
         });
         assert_eq!(engine.stats()["game.exe"].live[0].state, state);
+    }
+}
+
+#[test]
+fn lost_write_reply_and_failed_read_preserve_original_masks() {
+    use argus_core::actions::ActionError;
+    let game = [target(1, "app.exe"), target(2, "game.exe")];
+    for changed in [false, true] {
+        let mut m = gaming();
+        let original = CoreLimits {
+            sets: mask(3),
+            affinity: mask(15),
+        };
+        m.limits.insert(1, original.clone());
+        m.tick(&game, 1000, None);
+        let mut reads = 0;
+        m.engine.apply_snapshot(
+            &game[..1],
+            2000,
+            None,
+            |_, _| unreachable!(),
+            |_, _, _| unreachable!(),
+            |pid, _, change| {
+                let current = m.limits.get_mut(&pid).unwrap();
+                if change.is_some() {
+                    if changed {
+                        current.sets = original.sets.clone();
+                    }
+                    return Err(ActionError::Failed);
+                }
+                reads += 1;
+                if reads > 1 {
+                    return Err(ActionError::Failed);
+                }
+                Ok(current.clone())
+            },
+        );
+        assert_eq!(reads, 2);
+        m.tick(&game[..1], 3000, None);
+        assert_eq!(m.limits[&1], original);
+    }
+}
+
+#[test]
+fn cleanup_retries_only_owned_instances_and_respects_manual_changes() {
+    use argus_core::actions::ActionError;
+    let apps = [target(1, "app.exe"), target(2, "game.exe")];
+    for manual in [false, true] {
+        let mut m = gaming();
+        m.tick(&apps, 1000, None);
+        m.engine.set_rules(vec![], Some(&cpu()));
+        m.engine.apply_snapshot(
+            &[],
+            2000,
+            None,
+            |_, _| unreachable!(),
+            |_, _, _| unreachable!(),
+            |_, _, _| Err(ActionError::Failed),
+        );
+        assert!(m.engine.verification_pending());
+        if manual {
+            m.limits.get_mut(&1).unwrap().affinity = mask(4);
+        }
+        m.tick(&[], 3000, None);
+        assert_eq!(m.limits[&1].affinity, mask(if manual { 4 } else { 0 }));
+        assert!(!m.engine.verification_pending());
+    }
+}
+
+#[test]
+fn shutdown_can_finish_an_interrupted_restoration() {
+    use argus_core::actions::ActionError;
+    let mut m = gaming();
+    m.tick(&[target(1, "app.exe"), target(2, "game.exe")], 1000, None);
+    m.engine.restore(|_, _, _| Err(ActionError::Failed));
+    let mut writes = 0;
+    m.engine.restore(|pid, _, change| {
+        assert_eq!(pid, 1);
+        if let Some(change) = change {
+            assert_eq!(change.affinity, Some(mask(0)));
+            writes += 1;
+            Ok(CoreLimits::default())
+        } else {
+            Ok(m.limits[&pid].clone())
+        }
+    });
+    assert_eq!(writes, 1);
+    m.engine.restore(|_, _, _| panic!("already released"));
+}
+
+#[test]
+fn game_preserves_exact_overlapping_e_core_masks() {
+    use argus_core::rules::{Reading, RuleState};
+    let mut m = gaming();
+    let original = CoreLimits {
+        affinity: mask(48),
+        sets: mask(16),
+    };
+    m.limits.insert(1, original.clone());
+    m.tick(&[target(1, "app.exe"), target(2, "game.exe")], 1000, None);
+    assert_eq!(m.writes, 0);
+    m.engine.verify_due(1000, |_, _, _| {
+        Ok(Reading {
+            limits: Some(original.clone()),
+            ..Default::default()
+        })
+    });
+    assert_eq!(
+        m.engine.stats()["app.exe"].live[0].state,
+        RuleState::Verified
+    );
+    let mut other = original;
+    other.sets = mask(32);
+    m.engine.verify_due(4000, |_, _, _| {
+        Ok(Reading {
+            limits: Some(other.clone()),
+            ..Default::default()
+        })
+    });
+    assert_eq!(
+        m.engine.stats()["app.exe"].live[0].state,
+        RuleState::Overridden
+    );
+}
+
+#[test]
+fn release_uses_live_values_even_when_the_process_table_is_unchanged() {
+    use argus_core::actions::{IoPriority, MemoryPriority};
+    use argus_core::rules::RulePower;
+    let mut battery = rule("app.exe");
+    battery.schedule.power = RulePower::Battery;
+    battery.memory_priority = Some(MemoryPriority::Low);
+    battery.io_priority = Some(IoPriority::Low);
+    let mut ac = rule("APP.exe");
+    ac.schedule.power = RulePower::PluggedIn;
+    ac.memory_priority = Some(MemoryPriority::Medium);
+    let mut m = Machine::default();
+    m.values.get_mut().memory_priority = Some(MemoryPriority::Normal);
+    m.values.get_mut().io_priority = Some(IoPriority::Normal);
+    let apps = [target(1, "app.exe")];
+    m.engine.set_rules(vec![battery, ac], Some(&cpu()));
+    m.tick(&apps, 1000, Some(false));
+    m.values.get_mut().io_priority = Some(IoPriority::VeryLow);
+    m.tick(&apps, 1100, Some(true));
+    assert_eq!(m.values.get().io_priority, Some(IoPriority::VeryLow));
+    m.tick(&apps, 1200, Some(false));
+    m.engine.set_rules(vec![], Some(&cpu()));
+    m.tick(&apps, 1300, Some(true));
+    assert_eq!(m.values.get().memory_priority, Some(MemoryPriority::Normal));
+    assert_eq!(m.values.get().io_priority, Some(IoPriority::VeryLow));
+}
+
+#[test]
+fn disabling_efficiency_tracks_implicit_priority_change() {
+    use argus_core::actions::Priority;
+    let mut r = rule("app.exe");
+    r.schedule.power = argus_core::rules::RulePower::Battery;
+    r.efficiency = Some(false);
+    let mut m = Machine::default();
+    m.values.get_mut().priority = Some(Priority::Idle);
+    m.values.get_mut().efficiency = Some(false);
+    m.engine.set_rules(vec![r], None);
+    let apps = [target(1, "app.exe")];
+    m.tick(&apps, 1000, Some(false));
+    assert_eq!(m.values.get().priority, Some(Priority::Normal));
+    m.tick(&apps, 2000, Some(true));
+    assert_eq!(m.values.get().priority, Some(Priority::Idle));
+}
+
+#[test]
+fn partial_batch_and_windows_priority_fallback_preserve_the_baseline() {
+    use argus_core::actions::{ActionError, MemoryPriority, Priority};
+    use argus_core::rules::RulePower;
+    for partial in [false, true] {
+        let mut m = Machine::default();
+        let mut battery = rule("app.exe");
+        battery.schedule.power = RulePower::Battery;
+        battery.priority = Some(if partial {
+            Priority::BelowNormal
+        } else {
+            Priority::Realtime
+        });
+        battery.memory_priority = Some(MemoryPriority::Low);
+        let apps = [target(1, "app.exe")];
+        m.engine.set_rules(vec![battery], None);
+        m.values.get_mut().priority = Some(Priority::Normal);
+        m.values.get_mut().memory_priority = Some(MemoryPriority::Normal);
+        m.engine.apply_snapshot(
+            &apps,
+            1000,
+            Some(false),
+            |_, _| m.values.get(),
+            |_, _, _| {
+                let mut actual = m.values.get();
+                actual.priority = Some(if partial {
+                    Priority::BelowNormal
+                } else {
+                    Priority::High
+                });
+                if !partial {
+                    actual.memory_priority = Some(MemoryPriority::Low)
+                }
+                m.values.set(actual);
+                if partial {
+                    Err(ActionError::AccessDenied)
+                } else {
+                    Ok(RuleOutcome::Applied)
+                }
+            },
+            |_, _, _| unreachable!(),
+        );
+        m.tick(&apps, 2000, Some(true));
+        assert_eq!(m.actions[0].priority, Some(Priority::Normal));
+        assert_eq!(
+            m.actions[0].memory_priority,
+            (!partial).then_some(MemoryPriority::Normal)
+        );
     }
 }
 

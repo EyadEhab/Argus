@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use argus_core::actions::{ActionError, CoreLimits, Priority};
+use argus_core::actions::{ActionError, CoreLimits};
 use argus_core::collector::LocalNetworkState;
 use argus_core::hardware::CpuInfo;
 use argus_core::net_process::NetworkBytes;
@@ -211,6 +211,8 @@ impl RuleRunner {
                         if control.stop {
                             drop(control);
                             engine.restore(argus_core::actions::temporary_cores);
+                            // One final pass only visits unfinished restorations.
+                            engine.restore(argus_core::actions::temporary_cores);
                             return;
                         }
                         if let Some(pending) = control.pending.take() {
@@ -251,6 +253,7 @@ impl RuleRunner {
                         &targets,
                         now,
                         power,
+                        argus_core::actions::read_power_values,
                         |rule, pid, created| {
                             let stale = {
                                 let control = state.0.lock().unwrap();
@@ -264,7 +267,8 @@ impl RuleRunner {
                         |pid, created, change| {
                             let control = state.0.lock().unwrap();
                             if control.stop || control.version != current {
-                                return Err(ActionError::NotFound);
+                                // Cancellation is not proof that the process exited.
+                                return Err(ActionError::Refused);
                             }
                             drop(control);
                             argus_core::actions::temporary_cores(pid, created, change)
@@ -320,20 +324,6 @@ impl RuleRunner {
                     created: p.create_time,
                     name: p.name.clone(),
                     path: p.path.clone(),
-                    observed: rules::PowerValues {
-                        priority: match p.base_priority {
-                            4 => Some(Priority::Idle),
-                            6 => Some(Priority::BelowNormal),
-                            8 => Some(Priority::Normal),
-                            10 => Some(Priority::AboveNormal),
-                            13 => Some(Priority::High),
-                            24 => Some(Priority::Realtime),
-                            _ => None,
-                        },
-                        efficiency: Some(p.efficiency),
-                        io_priority: p.io_priority.filter(|v| v.settable()),
-                        memory_priority: p.memory_priority,
-                    },
                     eligible: p.pid > 4
                         && p.pid != own
                         && !p.windows_process

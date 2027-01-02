@@ -662,7 +662,7 @@ impl Desktop {
                 .gap(px(8.))
                 .child(name.clone())
                 .child(self.toggle(
-                    "core-single",
+                    open.anchor("core-single"),
                     name,
                     open.picker.single(),
                     false,
