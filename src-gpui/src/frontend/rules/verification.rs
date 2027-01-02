@@ -196,34 +196,21 @@ impl Desktop {
         let Some(stats) = self.held.rule_stats.get() else {
             return;
         };
-        let mut current = std::collections::HashSet::new();
-        let mut notices = Vec::new();
         let capacity = self.free_toast_slots();
-        for rule in self.held.settings.rules.iter().filter(|r| r.is_active()) {
-            let Some(s) = stats.get(&rule.id) else {
-                continue;
-            };
-            let mut sent = false;
-            for c in s.live.iter().filter(|c| c.state.warning()) {
-                let key = (rule.id.clone(), c.pid, c.created.raw());
-                if !sent && !self.rules.warned.contains(&key) {
-                    // Leave overflow unacknowledged. The next poll will
-                    // offer it when there is space, unless it has recovered.
-                    if notices.len() >= capacity {
-                        continue;
-                    }
-                    sent = true;
-                    let title = format!("{} · PID {}", rule.name, c.pid);
-                    let mut body = status(c);
-                    if let Some(line) = comparisons(c, self.processor_layout().as_deref()).first() {
-                        body.push_str(&format!(" · {line}"));
-                    }
-                    notices.push((rule.id.clone(), title, body));
+        let notices = self
+            .rules
+            .warned
+            .collect(&self.held.settings.rules, stats, capacity)
+            .into_iter()
+            .map(|(rule, c)| {
+                let title = format!("{} · PID {}", rule.name, c.pid);
+                let mut body = status(c);
+                if let Some(line) = comparisons(c, self.processor_layout().as_deref()).first() {
+                    body.push_str(&format!(" · {line}"));
                 }
-                current.insert(key);
-            }
-        }
-        self.rules.warned = current;
+                (rule.id.clone(), title, body)
+            })
+            .collect::<Vec<_>>();
         for (id, title, body) in notices {
             self.toast_titled(
                 widgets::ToastKind::Error,

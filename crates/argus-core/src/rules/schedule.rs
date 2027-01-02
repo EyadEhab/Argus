@@ -157,6 +157,7 @@ impl PowerEdits {
                 *next = Some(original);
             }
         }
+        let requested_efficiency = actions.efficiency;
         release(
             &mut self.efficiency,
             before.efficiency,
@@ -175,7 +176,11 @@ impl PowerEdits {
             .is_some_and(|(_, last)| before.priority.is_some_and(|p| p != last));
         let mut priority = actions.priority;
         release(&mut self.priority, before.priority, &mut priority);
-        if actions.efficiency != Some(true) {
+        if requested_efficiency.is_none() && actions.efficiency == Some(true) {
+            // Restoring On also sets Idle. Reapply the released or live
+            // priority unless the new rule deliberately asked for On.
+            actions.priority = priority.or(before.priority);
+        } else if actions.efficiency != Some(true) {
             actions.priority = priority;
             if manual
                 && actions.efficiency == Some(false)
@@ -306,6 +311,7 @@ struct Instance {
     phase: Phase,
     pending_base: bool,
     edits: PowerEdits,
+    edits_expire_at: Option<i64>,
     saved: Option<Box<SavedLimits>>,
     cleanup_at: Option<i64>,
     retries: u8,
@@ -405,12 +411,19 @@ fn delta(from: &CoreLimits, to: &CoreLimits) -> CoreChange {
 type ResultOfRule = Result<RuleOutcome, ActionError>;
 
 impl Instance {
-    // Bound cleanup of missing rows. Never keep probing a dead or reused PID.
-    fn cleanup_after(&mut self, result: &ResultOfRule, now: i64) {
+    // A saved baseline is expected during a temporary phase. Only retry
+    // failed access there, or unfinished restoration when leaving it.
+    fn retry_after(&mut self, result: &ResultOfRule, restoring: bool, now: i64) {
         if matches!(result, Err(ActionError::NotFound)) {
-            self.saved = None
+            self.saved = None;
+            self.edits = PowerEdits::default();
         }
-        if self.saved.is_none() {
+        let retry = if restoring {
+            self.saved.is_some()
+        } else {
+            result.is_err() && *result != Err(ActionError::NotFound)
+        };
+        if !retry {
             self.cleanup_at = None;
             self.retries = 0;
         } else if self.retries < 4 {
@@ -476,7 +489,11 @@ impl Instance {
                         attempted: Some(desired),
                     };
                     if let Ok(actual) = access(None) {
-                        if !saved.matches(&actual) || actual == saved.original {
+                        if !saved.matches(&actual) {
+                            self.pending_base = false;
+                            return Ok(RuleOutcome::Limited);
+                        }
+                        if actual == saved.original {
                             return Err(error);
                         }
                         saved.last = actual;
@@ -610,6 +627,9 @@ impl RuleEngine {
                 state.index = index;
                 state.has_path = t.path.is_some();
             }
+            if state.edits_expire_at.take().is_some_and(|at| now_ms >= at) {
+                state.edits = PowerEdits::default();
+            }
             state.seen = true;
             state.initialized = true;
             if t.eligible
@@ -686,10 +706,8 @@ impl RuleEngine {
             }
             let temporary = next.is_some() || state.saved.is_some();
             let mut result = state.transition(next, |change| access(t.pid, t.created, change));
-            if next.is_none() {
-                state.cleanup_after(&result, now_ms);
-                scheduler.cleanup_pending |= state.cleanup_at.is_some();
-            }
+            state.retry_after(&result, next.is_none(), now_ms);
+            scheduler.cleanup_pending |= state.cleanup_at.is_some();
             if next.is_none() && state.pending_base && result == Ok(RuleOutcome::Applied) {
                 actions.cores = entry.and_then(|((_, base), _)| base.cores.clone());
                 state.pending_base = false;
@@ -760,14 +778,32 @@ impl RuleEngine {
             }
             // A row can disappear for a sample even if its process survived.
             // Verify the birth time before releasing the last saved limits.
+            // Leaving a temporary phase starts its own bounded restore.
+            // A previous retry to enter it no longer has a target.
+            if state.initialized && state.phase != Phase::Base {
+                state.cleanup_at = None;
+                state.retries = 0;
+            }
             state.initialized = false;
             state.watch = None;
-            if state.saved.is_some() && state.cleanup_at.is_none_or(|at| now_ms >= at) {
+            if state.saved.is_some()
+                && (state.retries == 0 || state.cleanup_at.is_some_and(|at| now_ms >= at))
+            {
                 let result = state.transition(None, |change| access(pid, created, change));
-                state.cleanup_after(&result, now_ms);
+                state.retry_after(&result, true, now_ms);
             }
-            scheduler.cleanup_pending |= state.cleanup_at.is_some();
-            state.cleanup_at.is_some()
+            // Bridge brief sample gaps without probing missing processes. The
+            // key includes creation time, and prepare rechecks each live value.
+            // Use the same window as the 1, 2, 4 and 8 second core retries.
+            const GAP_MS: i64 = 15_000;
+            let keep_edits = state.edits != PowerEdits::default()
+                && now_ms
+                    < *state
+                        .edits_expire_at
+                        .get_or_insert_with(|| now_ms.saturating_add(GAP_MS));
+            let pending = state.cleanup_at.is_some() || keep_edits;
+            scheduler.cleanup_pending |= pending;
+            pending
         });
         self.recheck = false;
     }

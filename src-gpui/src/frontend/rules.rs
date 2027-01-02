@@ -140,7 +140,7 @@ pub(in crate::frontend) struct Rules {
     polled: Option<Instant>,
     game_help: bool,
     detail: Option<String>,
-    warned: std::collections::HashSet<(String, u32, i64)>,
+    warned: logic::RuleWarnings,
     list_scroll: ScrollHandle,
     editor_scroll: ScrollHandle,
     programs_scroll: UniformListScrollHandle,

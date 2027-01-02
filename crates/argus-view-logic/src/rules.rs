@@ -4,11 +4,59 @@
 use argus_core::ProcessRow;
 use argus_core::actions::CoreLimits;
 use argus_core::hardware::CpuInfo;
-use argus_core::rules::{CoreChoice, ProcessRule, RuleCores, Unfit};
+use argus_core::rules::{CoreChoice, ProcessRule, RuleCheck, RuleCores, RuleStats, Unfit};
+use std::collections::{HashMap, HashSet};
 
 use crate::cores::{Layout, Means, Part, Picker, Preset};
 use crate::model::same_executable_name;
 use crate::search_fold;
+
+/// Acknowledged failures by rule and process instance.
+#[derive(Default)]
+pub struct RuleWarnings(HashMap<String, HashSet<(u32, i64)>>);
+
+impl RuleWarnings {
+    /// Group failures of the same app into one notice. Only acknowledge new
+    /// failures when there is room to display their notice.
+    pub fn collect<'a>(
+        &mut self,
+        rules: &'a [ProcessRule],
+        stats: &'a HashMap<String, RuleStats>,
+        capacity: usize,
+    ) -> Vec<(&'a ProcessRule, &'a RuleCheck)> {
+        let mut notices = Vec::new();
+        let mut current = HashMap::new();
+        for rule in rules.iter().filter(|r| r.is_active()) {
+            let previous = self.0.remove(&rule.id).unwrap_or_default();
+            let Some(report) = stats.get(&rule.id) else {
+                // The worker clears statistics while refreshing rules.
+                // Only a published report can confirm recovery or exit.
+                if !previous.is_empty() {
+                    current.insert(rule.id.clone(), previous);
+                }
+                continue;
+            };
+            let mut sent = false;
+            let mut warned = HashSet::new();
+            for check in report.live.iter().filter(|c| c.state.warning()) {
+                let key = (check.pid, check.created.raw());
+                if !sent && !previous.contains(&key) {
+                    if notices.len() >= capacity {
+                        continue;
+                    }
+                    notices.push((rule, check));
+                    sent = true;
+                }
+                warned.insert(key);
+            }
+            if !warned.is_empty() {
+                current.insert(rule.id.clone(), warned);
+            }
+        }
+        self.0 = current;
+        notices
+    }
+}
 
 /// A program to make a rule for.
 #[derive(Clone, Debug, PartialEq, Eq)]

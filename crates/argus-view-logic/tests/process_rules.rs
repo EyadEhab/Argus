@@ -490,6 +490,33 @@ fn only_an_enabled_normal_rule_opts_in() {
 }
 
 #[test]
+fn warning_refresh_gaps_do_not_repeat_an_acknowledged_failure() {
+    use argus_core::actions::{ActionError, Priority};
+    use argus_core::rules::RuleState;
+    use argus_view_logic::rules::RuleWarnings;
+    let mut app = rule("app.exe");
+    app.priority = Some(Priority::High);
+    let rules = [app];
+    let mut m = Machine::default();
+    m.engine.set_rules(rules.to_vec(), None);
+    m.tick(&[target(1, "app.exe"), target(2, "app.exe")], 1000, None);
+    m.engine
+        .verify_due(1000, |_, _, _| Err(ActionError::AccessDenied));
+    let failures = m.engine.stats();
+    let mut warnings = RuleWarnings::default();
+    assert!(warnings.collect(&rules, &failures, 0).is_empty());
+    assert_eq!(warnings.collect(&rules, &failures, 1).len(), 1);
+    assert!(warnings.collect(&rules, &HashMap::new(), 1).is_empty());
+    assert!(warnings.collect(&rules, &failures, 1).is_empty());
+    let mut recovered = failures.clone();
+    recovered.get_mut("app.exe").unwrap().live[0].state = RuleState::Verified;
+    assert!(warnings.collect(&rules, &recovered, 1).is_empty());
+    assert_eq!(warnings.collect(&rules, &failures, 1).len(), 1);
+    assert!(warnings.collect(&[], &HashMap::new(), 1).is_empty());
+    assert_eq!(warnings.collect(&rules, &failures, 1).len(), 1);
+}
+
+#[test]
 fn verification_tracks_later_changes_without_reapplying() {
     use argus_core::actions::{ActionError, Priority};
     use argus_core::rules::{PowerValues, Reading, RuleState};
@@ -649,6 +676,69 @@ fn lost_write_reply_and_failed_read_preserve_original_masks() {
 }
 
 #[test]
+fn failed_game_exit_retries_the_plugged_in_phase_once_access_returns() {
+    use argus_core::actions::ActionError;
+    let mut game = rule("game.exe");
+    game.schedule.game = GameMode::Trigger;
+    let mut app = normal("app.exe");
+    app.schedule.power = argus_core::rules::RulePower::PluggedIn;
+    app.cores = Some(affinity(CoreChoice::Performance));
+    let apps = [target(1, "app.exe"), target(2, "game.exe")];
+    let mut m = Machine::default();
+    m.engine.set_rules(vec![game, app], Some(&cpu()));
+    m.tick(&apps, 1000, Some(true));
+    assert_eq!(m.limits[&1].affinity, mask(48));
+    let background = &apps[..1];
+    m.engine.apply_snapshot(
+        background,
+        2000,
+        Some(true),
+        |_, _| unreachable!(),
+        |_, _, _| unreachable!(),
+        |_, _, _| Err(ActionError::Failed),
+    );
+    assert!(m.engine.verification_pending());
+    m.tick(background, 2999, Some(true));
+    assert_eq!(m.limits[&1].affinity, mask(48));
+    m.tick(background, 3000, Some(true));
+    assert_eq!(m.limits[&1].affinity, mask(15));
+    assert!(!m.engine.verification_pending());
+    m.engine.apply_snapshot(
+        background,
+        6000,
+        Some(true),
+        |_, _| unreachable!(),
+        |_, _, _| unreachable!(),
+        |_, _, _| unreachable!(),
+    );
+}
+
+#[test]
+fn phase_retries_are_bounded_and_stop_if_the_process_is_gone() {
+    use argus_core::actions::ActionError;
+    let apps = [target(1, "app.exe"), target(2, "game.exe")];
+    for (error, attempts) in [(ActionError::NotFound, 1), (ActionError::Failed, 5)] {
+        let mut m = gaming();
+        let mut reads = 0;
+        for now in [1000, 2000, 4000, 8000, 16000, 32000] {
+            m.engine.apply_snapshot(
+                &apps,
+                now,
+                None,
+                |_, _| unreachable!(),
+                |_, _, _| unreachable!(),
+                |_, _, _| {
+                    reads += 1;
+                    Err(error.clone())
+                },
+            );
+        }
+        assert_eq!(reads, attempts);
+        assert!(!m.engine.verification_pending());
+    }
+}
+
+#[test]
 fn cleanup_retries_only_owned_instances_and_respects_manual_changes() {
     use argus_core::actions::ActionError;
     let apps = [target(1, "app.exe"), target(2, "game.exe")];
@@ -755,6 +845,74 @@ fn release_uses_live_values_even_when_the_process_table_is_unchanged() {
     m.tick(&apps, 1300, Some(true));
     assert_eq!(m.values.get().memory_priority, Some(MemoryPriority::Normal));
     assert_eq!(m.values.get().io_priority, Some(IoPriority::VeryLow));
+}
+
+#[test]
+fn restoring_efficiency_on_preserves_the_previous_priority() {
+    use argus_core::actions::Priority;
+    for (original, requested) in [
+        (Priority::Normal, None),
+        (Priority::High, Some(Priority::BelowNormal)),
+    ] {
+        let mut battery = rule("app.exe");
+        battery.schedule.power = argus_core::rules::RulePower::Battery;
+        battery.efficiency = Some(false);
+        battery.priority = requested;
+        let apps = [target(1, "app.exe")];
+        let mut m = Machine::default();
+        m.values.get_mut().priority = Some(original);
+        m.values.get_mut().efficiency = Some(true);
+        m.engine.set_rules(vec![battery], None);
+        m.tick(&apps, 1000, Some(false));
+        assert_eq!(m.values.get().efficiency, Some(false));
+        assert_eq!(m.values.get().priority, requested.or(Some(original)));
+        m.tick(&apps, 2000, Some(true));
+        assert_eq!(m.values.get().efficiency, Some(true));
+        assert_eq!(m.values.get().priority, Some(original));
+    }
+}
+
+#[test]
+fn power_edits_survive_a_short_gap_only_for_the_same_process() {
+    use argus_core::actions::Priority;
+    for (reused, expired, manual) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let mut battery = rule("app.exe");
+        battery.schedule.power = argus_core::rules::RulePower::Battery;
+        battery.priority = Some(Priority::BelowNormal);
+        let mut apps = [target(1, "app.exe")];
+        let mut m = Machine::default();
+        m.values.get_mut().priority = Some(Priority::Normal);
+        m.engine.set_rules(vec![battery], None);
+        m.tick(&apps, 1000, Some(false));
+        m.tick(&[], 2000, Some(false));
+        if reused {
+            apps[0].created = ProcessBirthMs::from_raw(2500);
+        }
+        if manual {
+            m.values.get_mut().priority = Some(Priority::High);
+        }
+        if expired {
+            m.tick(&[], 30000, Some(false));
+        }
+        let now = if expired { 31000 } else { 3000 };
+        if !manual {
+            m.tick(&apps, now, Some(false));
+        }
+        m.tick(&apps, now + 1000, Some(true));
+        let expected = if manual {
+            Priority::High
+        } else if reused || expired {
+            Priority::BelowNormal
+        } else {
+            Priority::Normal
+        };
+        assert_eq!(m.values.get().priority, Some(expected));
+    }
 }
 
 #[test]
